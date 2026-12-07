@@ -1,9 +1,11 @@
 require('dotenv').config();
+const path = require('path');
 const express = require('express');
 const mysql = require('mysql2/promise');
 
 const app = express();
 app.use(express.json());
+app.use(express.static(path.join(__dirname, 'public')));
 
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
@@ -16,18 +18,7 @@ const pool = mysql.createPool({
   connectTimeout: 10000
 });
 
-async function initDb() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INT AUTO_INCREMENT PRIMARY KEY,
-      name VARCHAR(100) NOT NULL,
-      email VARCHAR(150) NOT NULL,
-      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-  console.log('Database connected and table ready');
-}
-
+// Health check
 app.get('/health', async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT 1 AS ok');
@@ -37,55 +28,67 @@ app.get('/health', async (req, res) => {
   }
 });
 
-app.post('/users', async (req, res) => {
+// Column list of USER_INFO (used by the page to build the form)
+app.get('/api/columns', async (req, res) => {
   try {
-    const { name, email } = req.body;
-    const [result] = await pool.query('INSERT INTO users (name, email) VALUES (?, ?)', [name, email]);
-    res.status(201).json({ id: result.insertId, name, email });
+    const [cols] = await pool.query('SHOW COLUMNS FROM USER_INFO');
+    res.json(cols.map(c => ({
+      name: c.Field,
+      type: c.Type,
+      nullable: c.Null === 'YES',
+      auto: /auto_increment|DEFAULT_GENERATED/i.test(c.Extra || '')
+    })));
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-app.get('/users', async (req, res) => {
-  try {
-    const [rows] = await pool.query('SELECT * FROM users');
-    res.json(rows);
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-app.get('/userinfo', async (req, res) => {
+// List rows
+const listRows = async (req, res) => {
   try {
     const [rows] = await pool.query('SELECT * FROM USER_INFO');
     res.json(rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
-});
+};
 
-app.post('/userinfo', async (req, res) => {
+// Insert row (only real column names are accepted)
+const addRow = async (req, res) => {
   try {
-    const data = req.body;
-    const columns = Object.keys(data);
-    if (columns.length === 0) {
-      return res.status(400).json({ error: 'No data provided' });
+    const [cols] = await pool.query('SHOW COLUMNS FROM USER_INFO');
+    const allowed = cols.map(c => c.Field);
+    const nullable = {};
+    cols.forEach(c => { nullable[c.Field] = c.Null === 'YES'; });
+
+    const data = {};
+    for (const [k, v] of Object.entries(req.body || {})) {
+      if (!allowed.includes(k)) continue;
+      data[k] = (v === '' && nullable[k]) ? null : v;
     }
-    if (!columns.every(c => /^[A-Za-z0-9_]+$/.test(c))) {
-      return res.status(400).json({ error: 'Invalid column name' });
+    const keys = Object.keys(data);
+    if (keys.length === 0) {
+      return res.status(400).json({ error: 'No valid data provided' });
     }
-    const sql = `INSERT INTO USER_INFO (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`;
+    const sql = `INSERT INTO USER_INFO (${keys.map(k => '`' + k + '`').join(', ')}) VALUES (${keys.map(() => '?').join(', ')})`;
     const [result] = await pool.query(sql, Object.values(data));
     res.status(201).json({ insertId: result.insertId, ...data });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
-});
+};
+
+app.get('/api/userinfo', listRows);
+app.post('/api/userinfo', addRow);
+app.get('/userinfo', listRows);   // old curl paths still work
+app.post('/userinfo', addRow);
 
 const PORT = process.env.PORT || 3000;
-initDb()
-  .then(() => app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`)))
+pool.query('SELECT 1')
+  .then(() => {
+    console.log('Database connected');
+    app.listen(PORT, '0.0.0.0', () => console.log(`Server running on port ${PORT}`));
+  })
   .catch(err => {
     console.error('DB connection failed:', err.message);
     process.exit(1);

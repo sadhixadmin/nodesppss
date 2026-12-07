@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USER_INFO Manager</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: Arial, sans-serif; background: #f2f4f8; margin: 0; padding: 24px; color: #222; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; }
+  .sub { color: #666; margin-bottom: 20px; }
+  .card { background: #fff; border-radius: 10px; padding: 20px; margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  h2 { margin-top: 0; font-size: 18px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  label { display: block; font-size: 13px; font-weight: bold; margin-bottom: 4px; }
+  label small { font-weight: normal; color: #888; }
+  input { width: 100%; padding: 9px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }
+  button { background: #2563eb; color: #fff; border: 0; padding: 10px 18px; border-radius: 6px; font-size: 14px; cursor: pointer; margin-top: 16px; }
+  button:hover { background: #1d4ed8; }
+  button.gray { background: #6b7280; margin-top: 0; }
+  .msg { margin-top: 12px; padding: 10px; border-radius: 6px; display: none; font-size: 14px; }
+  .ok { background: #dcfce7; color: #166534; display: block; }
+  .err { background: #fee2e2; color: #991b1b; display: block; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #e5e7eb; white-space: nowrap; }
+  th { background: #f9fafb; }
+  .empty { color: #888; padding: 12px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>USER_INFO Manager</h1>
+  <div class="sub">Add details below and see the saved records.</div>
+
+  <div class="card">
+    <h2>Add new record</h2>
+    <div id="formArea">Loading form...</div>
+    <div id="msg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="top">
+      <h2 style="margin:0">Saved records</h2>
+      <button class="gray" id="refreshBtn">Refresh</button>
+    </div>
+    <div class="scroll" id="tableArea">Loading...</div>
+  </div>
+</div>
+
+<script>
+let columns = [];
+
+function showMsg(text, ok) {
+  const m = document.getElementById('msg');
+  m.textContent = text;
+  m.className = 'msg ' + (ok ? 'ok' : 'err');
+}
+
+function inputType(type) {
+  type = type.toLowerCase();
+  if (/int|decimal|float|double/.test(type)) return 'number';
+  if (type === 'date') return 'date';
+  if (/datetime|timestamp/.test(type)) return 'datetime-local';
+  return 'text';
+}
+
+async function loadColumns() {
+  const area = document.getElementById('formArea');
+  try {
+    const res = await fetch('/api/columns');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to load columns');
+    columns = data;
+
+    const form = document.createElement('form');
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+
+    columns.filter(c => !c.auto).forEach(c => {
+      const box = document.createElement('div');
+      const label = document.createElement('label');
+      label.textContent = c.name + ' ';
+      const small = document.createElement('small');
+      small.textContent = '(' + c.type + ')';
+      label.appendChild(small);
+      const input = document.createElement('input');
+      input.name = c.name;
+      input.type = inputType(c.type);
+      if (input.type === 'number') input.step = 'any';
+      if (!c.nullable) input.required = true;
+      box.appendChild(label);
+      box.appendChild(input);
+      grid.appendChild(box);
+    });
+
+    const btn = document.createElement('button');
+    btn.type = 'submit';
+    btn.textContent = 'Save';
+
+    form.appendChild(grid);
+    form.appendChild(btn);
+    form.addEventListener('submit', submitForm);
+    area.replaceChildren(form);
+  } catch (e) {
+    area.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function submitForm(e) {
+  e.preventDefault();
+  const body = {};
+  new FormData(e.target).forEach((v, k) => {
+    body[k] = String(v).replace('T', ' ');
+  });
+  try {
+    const res = await fetch('/api/userinfo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Save failed');
+    showMsg('Saved successfully.', true);
+    e.target.reset();
+    loadRows();
+  } catch (err) {
+    showMsg('Error: ' + err.message, false);
+  }
+}
+
+async function loadRows() {
+  const area = document.getElementById('tableArea');
+  try {
+    const res = await fetch('/api/userinfo');
+    const rows = await res.json();
+    if (!res.ok) throw new Error(rows.error || 'Failed to load rows');
+    if (rows.length === 0) {
+      area.innerHTML = '<div class="empty">No records yet.</div>';
+      return;
+    }
+    const table = document.createElement('table');
+    const head = table.createTHead().insertRow();
+    Object.keys(rows[0]).forEach(k => {
+      const th = document.createElement('th');
+      th.textContent = k;
+      head.appendChild(th);
+    });
+    const body = table.createTBody();
+    rows.forEach(r => {
+      const tr = body.insertRow();
+      Object.values(r).forEach(v => {
+        tr.insertCell().textContent = v === null ? '' : v;
+      });
+    });
+    area.replaceChildren(table);
+  } catch (e) {
+    area.textContent = 'Error: ' + e.message;
+  }
+}
+
+document.getElementById('refreshBtn').addEventListener('click', loadRows);
+loadColumns();
+loadRows();
+</script>
+</body>
+</html>
